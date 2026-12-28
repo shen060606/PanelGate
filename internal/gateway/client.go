@@ -18,6 +18,7 @@ type Client struct {
 	httpClient *http.Client
 }
 
+// NewClient 根据上游地址、供应商 Key 和真实模型名创建客户端，并配置 HTTP 超时和重定向行为。
 func NewClient(endpoint, apiKey, model string) *Client {
 	return &Client{
 		endpoint: endpoint,
@@ -33,6 +34,7 @@ func NewClient(endpoint, apiKey, model string) *Client {
 	}
 }
 
+// DoChat 将请求中的模型名替换为真实模型名，带上供应商 Key 发送 POST 请求，并返回原始 HTTP 响应。调用方负责关闭响应体。
 func (c *Client) DoChat(ctx context.Context, input ChatRequest) (*http.Response, error) {
 	input.Model = c.model
 

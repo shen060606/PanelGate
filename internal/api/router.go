@@ -2,9 +2,13 @@
 // 把两个中间件放在聊天 Handler 前面
 package api
 
-import "github.com/gin-gonic/gin"
+import (
+	"github.com/gin-gonic/gin"
+	"github.com/shen060606/panelgate/internal/gateway"
+)
 
-func NewRouter(gatewayAPIKey string) *gin.Engine {
+// 创建 Gin 路由，为聊天接口依次注册请求 ID 中间件、鉴权中间件和聊天处理函数。
+func NewRouter(gatewayAPIKey string, client *gateway.Client) *gin.Engine {
 	router := gin.Default()
 
 	// router.POST("/v1/chat/completions", chatCompletions)
@@ -12,8 +16,26 @@ func NewRouter(gatewayAPIKey string) *gin.Engine {
 		"/v1/chat/completions",
 		addRequestID,
 		requireGatewayKey(gatewayAPIKey),
-		chatCompletions,
+		newChatHandler(client),
 	)
 
 	return router
 }
+
+// addRequestID 生成 ID
+// └─ 调用 c.Next()，开始执行后面的处理函数
+//    └─ requireGatewayKey 检查通过
+//       └─ 调用自己的 c.Next()
+//          └─ 聊天 Handler
+//             ├─ 调用 Relay，等待模型回复
+//             ├─ Relay 拿到模型回复，返回 JSON
+//             ├─ c.Data(...) 把 JSON 写给用户
+//             └─ 聊天 Handler 执行结束
+//       ← 鉴权中间件的 c.Next() 返回
+// ← 请求 ID 中间件的 c.Next() 返回
+
+// 临时的聊天占位处理函数，通过鉴权后返回 501。
+// func chatCompletions(c *gin.Context) {
+// 	writeChatError(c, http.StatusNotImplemented,
+// 		"chat_not_implemented", "Chat forwarding is not implemented yet")
+// }

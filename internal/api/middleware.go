@@ -10,11 +10,13 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// addRequestID 为当前请求生成 ID，将它写入响应头，然后继续执行后续处理函数。
 func addRequestID(c *gin.Context) {
 	c.Header("X-Request-ID", rand.Text())
 	c.Next()
 }
 
+// requireGatewayKey 返回一个鉴权中间件，用传入的网关 Key 校验请求的 Authorization 头，校验失败时返回 401。
 func requireGatewayKey(expectedKey string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		//strings.Fields 会把 Bearer local-gateway-key 拆成两部分

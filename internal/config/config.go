@@ -12,9 +12,9 @@ import (
 
 type Config struct {
 	ListenAddr     string `yaml:"listen_addr"`
-	GatewayAPIKey  string `yaml:"-"`
-	UpstreamURL    string `yaml:"upstream_url"`
-	UpstreamAPIKey string `yaml:"-"`
+	GatewayAPIKey  string `yaml:"-"`            //用户调用网关的 key
+	UpstreamURL    string `yaml:"upstream_url"` //baseurl
+	UpstreamAPIKey string `yaml:"-"`            //模型厂商 key
 	UpstreamModel  string `yaml:"upstream_model"`
 }
 

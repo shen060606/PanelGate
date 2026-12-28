@@ -21,10 +21,12 @@ type GatewayError struct {
 	Message string
 }
 
+// Error 返回网关错误的说明，使 GatewayError 的指针可以作为 Go 的 error 使用。
 func (e *GatewayError) Error() string {
 	return e.Message
 }
 
+// Relay 调用上游模型，检查 HTTP 状态和普通聊天响应的 JSON 格式，成功时返回原始响应字节。
 func Relay(ctx context.Context, client *Client, input ChatRequest) ([]byte, error) {
 	if input.Stream {
 		return nil, &GatewayError{
@@ -85,6 +87,7 @@ func Relay(ctx context.Context, client *Client, input ChatRequest) ([]byte, erro
 	return body, nil
 }
 
+// upstreamIOError 根据底层错误区分主动取消、超时和其他上游读写失败，并返回相应错误。
 func upstreamIOError(err error) error {
 	if errors.Is(err, context.Canceled) {
 		return err

@@ -7,6 +7,7 @@ import (
 
 	"github.com/shen060606/panelgate/internal/api"
 	"github.com/shen060606/panelgate/internal/config"
+	"github.com/shen060606/panelgate/internal/gateway"
 )
 
 func main() {
@@ -15,7 +16,13 @@ func main() {
 		log.Fatalf("load config: %v", err)
 	}
 
-	router := api.NewRouter(cfg.GatewayAPIKey)
+	// router := api.NewRouter(cfg.GatewayAPIKey)
+	client := gateway.NewClient(
+		cfg.UpstreamURL,
+		cfg.UpstreamAPIKey,
+		cfg.UpstreamModel,
+	)
+	router := api.NewRouter(cfg.GatewayAPIKey, client)
 
 	if err := router.Run(cfg.ListenAddr); err != nil {
 		log.Fatal(err)

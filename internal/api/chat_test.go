@@ -8,13 +8,18 @@ package api
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/gin-gonic/gin"
+	"github.com/shen060606/panelgate/internal/gateway"
 )
 
 func TestChatCompletionsAuth(t *testing.T) {
-	router := NewRouter("test-gateway-key")
+	router := NewRouter("test-gateway-key", nil)
 	seenIDs := make(map[string]bool)
 
 	tests := []struct {
@@ -25,7 +30,7 @@ func TestChatCompletionsAuth(t *testing.T) {
 	}{
 		{"missing key", "", http.StatusUnauthorized, "invalid_api_key"},
 		{"wrong key", "Bearer wrong-key", http.StatusUnauthorized, "invalid_api_key"},
-		{"correct key", "Bearer test-gateway-key", http.StatusNotImplemented, "chat_not_implemented"},
+		{"correct key", "Bearer test-gateway-key", http.StatusBadRequest, "invalid_request"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -63,5 +68,34 @@ func TestChatCompletionsAuth(t *testing.T) {
 				t.Fatalf("error code = %q, want %q", body.Error.Code, tt.wantCode)
 			}
 		})
+	}
+}
+
+func TestChatHandlerReturnsUpstreamJSON(t *testing.T) {
+	const reply = `{"choices":[{"message":{"content":"Hello"}}]}`
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, reply)
+	}))
+	defer upstream.Close()
+
+	client := gateway.NewClient(upstream.URL, "test-upstream-key", "mock-model")
+
+	router := gin.New()
+	router.POST("/v1/chat/completions", newChatHandler(client))
+
+	input := strings.NewReader(`{"model":"deepseek-chat","messages":[{"role":"user","content":"Hi"}]}`)
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", input)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != reply {
+		t.Fatalf("body = %q, want %q", rec.Body.String(), reply)
 	}
 }
