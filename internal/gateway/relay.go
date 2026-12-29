@@ -42,21 +42,8 @@ func Relay(ctx context.Context, client *Client, input ChatRequest) ([]byte, erro
 	}
 	defer resp.Body.Close()
 
-	switch resp.StatusCode {
-	case http.StatusOK:
-		// 有成功状态之后，继续检查响应体。
-	case http.StatusTooManyRequests:
-		return nil, &GatewayError{
-			Status:  http.StatusTooManyRequests,
-			Code:    "upstream_rate_limited",
-			Message: "The upstream model is rate limited",
-		}
-	default:
-		return nil, &GatewayError{
-			Status:  http.StatusBadGateway,
-			Code:    "upstream_bad_status",
-			Message: "The upstream model returned an unexpected status",
-		}
+	if err := checkUpstreamStatus(resp.StatusCode); err != nil {
+		return nil, err
 	}
 
 	//limitread 是有最大字符上线的读取，然后 readall 读到 body 这个 byte 切片里面
@@ -103,5 +90,25 @@ func upstreamIOError(err error) error {
 		Status:  http.StatusBadGateway,
 		Code:    "upstream_request_failed",
 		Message: "Could not complete the upstream request",
+	}
+}
+
+// checkUpstreamStatus 判断模型返回的 HTTP 状态码是否成功，并把异常状态转换为网关错误。
+func checkUpstreamStatus(statusCode int) error {
+	switch statusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusTooManyRequests:
+		return &GatewayError{
+			Status:  http.StatusTooManyRequests,
+			Code:    "upstream_rate_limited",
+			Message: "The upstream model is rate limited",
+		}
+	default:
+		return &GatewayError{
+			Status:  http.StatusBadGateway,
+			Code:    "upstream_bad_status",
+			Message: "The upstream model returned an unexpected status",
+		}
 	}
 }
