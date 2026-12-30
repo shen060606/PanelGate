@@ -10,7 +10,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
+	"time"
+
+	"github.com/shen060606/panelgate/internal/observability"
 )
 
 const maxResponseBytes = 2 * 1024 * 1024
@@ -27,7 +31,7 @@ func (e *GatewayError) Error() string {
 }
 
 // Relay 调用上游模型，检查 HTTP 状态和普通聊天响应的 JSON 格式，成功时返回原始响应字节。
-func Relay(ctx context.Context, client *Client, input ChatRequest) ([]byte, error) {
+func Relay(ctx context.Context, client *Client, input ChatRequest) (_ []byte, relayErr error) {
 	if input.Stream {
 		return nil, &GatewayError{
 			Status:  http.StatusBadRequest,
@@ -36,11 +40,20 @@ func Relay(ctx context.Context, client *Client, input ChatRequest) ([]byte, erro
 		}
 	}
 
+	start := time.Now()
+	upstreamStatus := 0
+
+	defer func() {
+		logUpstreamAttempt(ctx, client.model, upstreamStatus, start, relayErr)
+	}()
+
 	resp, err := client.DoChat(ctx, input)
 	if err != nil {
 		return nil, upstreamIOError(err)
 	}
 	defer resp.Body.Close()
+
+	upstreamStatus = resp.StatusCode
 
 	if err := checkUpstreamStatus(resp.StatusCode); err != nil {
 		return nil, err
@@ -111,4 +124,52 @@ func checkUpstreamStatus(statusCode int) error {
 			Message: "The upstream model returned an unexpected status",
 		}
 	}
+}
+
+// logUpstreamAttempt 记录一次普通模型调用的实际模型、上游状态、耗时和结果。
+func logUpstreamAttempt(
+	ctx context.Context,
+	model string,
+	status int,
+	start time.Time,
+	err error,
+	extra ...slog.Attr,
+) {
+	result := "success"
+	errorCode := ""
+
+	if err != nil {
+		result = "failed"
+		errorCode = "unknown_error"
+
+		var gatewayErr *GatewayError
+		switch {
+		case errors.Is(err, context.Canceled):
+			result = "canceled"
+			errorCode = "client_canceled"
+		case errors.As(err, &gatewayErr):
+			errorCode = gatewayErr.Code
+		}
+	}
+
+	// slog.InfoContext(ctx, "upstream_attempt_finished",
+	// 	"request_id", observability.RequestID(ctx),
+	// 	"upstream_model", model,
+	// 	"upstream_status", status,
+	// 	"result", result,
+	// 	"error_code", errorCode,
+	// 	"duration_ms", time.Since(start).Milliseconds(),
+	// )
+	fields := []slog.Attr{
+		slog.String("request_id", observability.RequestID(ctx)),
+		slog.String("upstream_model", model),
+		slog.Int("upstream_status", status),
+		slog.String("result", result),
+		slog.String("error_code", errorCode),
+		slog.Int64("duration_ms", time.Since(start).Milliseconds()),
+	}
+	fields = append(fields, extra...)
+
+	slog.LogAttrs(ctx, slog.LevelInfo, "upstream_attempt_finished", fields...)
+
 }

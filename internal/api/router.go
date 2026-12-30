@@ -9,12 +9,13 @@ import (
 
 // 创建 Gin 路由，为聊天接口依次注册请求 ID 中间件、鉴权中间件和聊天处理函数。
 func NewRouter(gatewayAPIKey string, client *gateway.Client) *gin.Engine {
-	router := gin.Default()
+	// router := gin.Default()
+	router := gin.New()
+	router.Use(addRequestID, logRequest, gin.Recovery()) //全局中间件
 
 	// router.POST("/v1/chat/completions", chatCompletions)
 	router.POST(
 		"/v1/chat/completions",
-		addRequestID,
 		requireGatewayKey(gatewayAPIKey),
 		newChatHandler(client),
 	)

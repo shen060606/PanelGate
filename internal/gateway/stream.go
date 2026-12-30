@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/shen060606/panelgate/internal/observability"
 )
 
 const maxSSEEventBytes = 1024 * 1024
@@ -111,7 +114,21 @@ func relayStream(
 	firstChunkTimeout time.Duration,
 	idleTimeout time.Duration,
 	emit func(string) error,
-) error {
+) (relayErr error) {
+	start := time.Now()
+	requestStart := observability.RequestStart(ctx)
+	if requestStart.IsZero() {
+		// 单独测试 Relay 时，没有经过请求 ID 中间件。
+		requestStart = start
+	}
+
+	upstreamStatus := 0
+	fields := []slog.Attr{slog.Bool("stream", true)}
+
+	defer func() {
+		logUpstreamAttempt(ctx, client.model, upstreamStatus, start, relayErr, fields...)
+	}()
+
 	//给上游请求用的子 Context
 	streamCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -127,6 +144,8 @@ func relayStream(
 		return streamReadError(streamCtx, err)
 	}
 	defer resp.Body.Close()
+
+	upstreamStatus = resp.StatusCode
 
 	if err := checkUpstreamStatus(resp.StatusCode); err != nil {
 		return err
@@ -144,6 +163,7 @@ func relayStream(
 
 	reader := newSSEReader(resp.Body)
 	sentChunk := false
+	sentText := false
 
 	for {
 		var data string
@@ -163,7 +183,15 @@ func relayStream(
 			return emit(data)
 		}
 
-		if !isChatChunk(data) {
+		// if !isChatChunk(data) {
+		// 	return &GatewayError{
+		// 		Status:  http.StatusBadGateway,
+		// 		Code:    "invalid_upstream_stream",
+		// 		Message: "The upstream returned an invalid chat event",
+		// 	}
+		// }
+		valid, hasText := inspectChatChunk(data)
+		if !valid {
 			return &GatewayError{
 				Status:  http.StatusBadGateway,
 				Code:    "invalid_upstream_stream",
@@ -171,21 +199,52 @@ func relayStream(
 			}
 		}
 
-		if !sentChunk && !firstTimer.Stop() {
-			// 计时器已经到期。如果它的回调还没来得及执行，这里也会记录同样的取消原因。
-			cancel(errFirstChunkTimeout)
-			return streamReadError(streamCtx, streamCtx.Err())
+		// if !sentChunk && !firstTimer.Stop() {
+		// 	// 计时器已经到期。如果它的回调还没来得及执行，这里也会记录同样的取消原因。
+		// 	cancel(errFirstChunkTimeout)
+		// 	return streamReadError(streamCtx, streamCtx.Err())
+		// }
+
+		// if err := emit(data); err != nil {
+		// 	return err
+		// }
+		// sentChunk = true
+		if !sentChunk {
+			fields = append(fields,
+				slog.Int64("first_chunk_ms", time.Since(requestStart).Milliseconds()))
 		}
 
 		if err := emit(data); err != nil {
 			return err
 		}
+
+		if hasText && !sentText {
+			fields = append(fields,
+				slog.Int64("ttft_ms", time.Since(requestStart).Milliseconds()))
+			sentText = true
+		}
+
 		sentChunk = true
 	}
 }
 
 // isChatChunk 检查一条 SSE 事件里是否有聊天增量对象。
-func isChatChunk(data string) bool {
+// func isChatChunk(data string) bool {
+// 	var chunk struct {
+// 		Choices []struct {
+// 			Delta *struct {
+// 				Content *string `json:"content"`
+// 			} `json:"delta"`
+// 		} `json:"choices"`
+// 	}
+
+//		return json.Unmarshal([]byte(data), &chunk) == nil &&
+//			len(chunk.Choices) > 0 &&
+//			chunk.Choices[0].Delta != nil
+//	}
+//
+// inspectChatChunk 检查事件是否为合法聊天增量，并判断第一项里有没有非空正文。
+func inspectChatChunk(data string) (valid bool, hasText bool) {
 	var chunk struct {
 		Choices []struct {
 			Delta *struct {
@@ -194,9 +253,14 @@ func isChatChunk(data string) bool {
 		} `json:"choices"`
 	}
 
-	return json.Unmarshal([]byte(data), &chunk) == nil &&
-		len(chunk.Choices) > 0 &&
-		chunk.Choices[0].Delta != nil
+	if json.Unmarshal([]byte(data), &chunk) != nil ||
+		len(chunk.Choices) == 0 ||
+		chunk.Choices[0].Delta == nil {
+		return false, false
+	}
+
+	content := chunk.Choices[0].Delta.Content
+	return true, content != nil && *content != ""
 }
 
 // streamReadError 区分首块超时、提前断流和其他上游读写错误。

@@ -4,15 +4,23 @@ package api
 import (
 	"crypto/rand"
 	"crypto/subtle"
+	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shen060606/panelgate/internal/observability"
 )
 
-// addRequestID 为当前请求生成 ID，将它写入响应头，然后继续执行后续处理函数。
+// addRequestID 生成请求 ID，将它同时写入响应头和请求 Context。
 func addRequestID(c *gin.Context) {
-	c.Header("X-Request-ID", rand.Text())
+	id := rand.Text()
+	c.Header("X-Request-ID", id)
+
+	ctx := observability.WithRequestID(c.Request.Context(), id)
+	c.Request = c.Request.WithContext(ctx)
+
 	c.Next()
 }
 
@@ -40,4 +48,19 @@ func requireGatewayKey(expectedKey string) gin.HandlerFunc {
 
 		c.Next()
 	}
+}
+
+// logRequest 在请求处理结束后记录请求 ID、路由、HTTP 状态和耗时。
+func logRequest(c *gin.Context) {
+	start := time.Now()
+
+	c.Next()
+
+	//第二行开始类似于键值对
+	slog.InfoContext(c.Request.Context(), "request_finished",
+		"request_id", c.Writer.Header().Get("X-Request-ID"),
+		"method", c.Request.Method,
+		"route", c.FullPath(),
+		"duration_ms", time.Since(start).Milliseconds(),
+	)
 }
