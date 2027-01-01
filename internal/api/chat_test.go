@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -97,5 +98,154 @@ func TestChatHandlerReturnsUpstreamJSON(t *testing.T) {
 	}
 	if rec.Body.String() != reply {
 		t.Fatalf("body = %q, want %q", rec.Body.String(), reply)
+	}
+}
+
+// TestChatBlocksKeywordBeforeUpstream 验证历史消息命中关键词时，网关拒绝请求且不会调用模型。
+func TestChatBlocksKeywordBeforeUpstream(t *testing.T) {
+	var calls atomic.Int64
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	client := gateway.NewClient(upstream.URL, "test-upstream-key", "mock-model")
+	router := NewRouter("test-gateway-key", client)
+
+	body := strings.NewReader(`{
+		"model": "deepseek-chat",
+		"messages": [
+			{"role": "assistant", "content": "上一轮提到了屏蔽关键词一。"},
+			{"role": "user", "content": "请继续解释"}
+		],
+		"stream": true
+	}`)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer test-gateway-key")
+	rec := httptest.NewRecorder()
+
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden ||
+		!strings.Contains(rec.Body.String(), `"code":"input_blocked"`) {
+		t.Errorf("expected 403 input_blocked, got %d %s", rec.Code, rec.Body.String())
+	}
+	if got := calls.Load(); got != 0 {
+		t.Errorf("upstream calls = %d, want 0", got)
+	}
+}
+
+// TestChatReturnsBackupReply 验证正式聊天接口在主模型返回 500 后返回备用模型的回答。
+func TestChatReturnsBackupReply(t *testing.T) {
+	const reply = `{"choices":[{"message":{"content":"Hello from backup"}}]}`
+
+	var primaryCalls, backupCalls atomic.Int64
+
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		primaryCalls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer primary.Close()
+
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		backupCalls.Add(1)
+		_, _ = io.WriteString(w, reply)
+	}))
+	defer backup.Close()
+
+	routes := gateway.Routes{
+		"deepseek-chat": {
+			{Name: "primary", Client: gateway.NewClient(primary.URL, "test-primary-key", "mock-primary")},
+			{Name: "backup", Client: gateway.NewClient(backup.URL, "test-backup-key", "mock-backup")},
+		},
+	}
+	router := NewRouterWithRoutes("test-gateway-key", routes)
+
+	body := strings.NewReader(`{"model":"deepseek-chat","messages":[{"role":"user","content":"Hi"}],"stream":false}`)
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer test-gateway-key")
+	rec := httptest.NewRecorder()
+
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || rec.Body.String() != reply {
+		t.Errorf("expected 200 with backup reply, got %d %s", rec.Code, rec.Body.String())
+	}
+	if primaryCalls.Load() != 1 || backupCalls.Load() != 1 {
+		t.Errorf("calls: primary=%d backup=%d, want 1 each",
+			primaryCalls.Load(), backupCalls.Load())
+	}
+}
+
+// TestChatStreamFallbackBoundary 验证首块前断流能切换，首块后断流不调用备用。
+func TestChatStreamFallbackBoundary(t *testing.T) {
+	const firstEvent = "data: {\"choices\":[{\"delta\":{\"content\":\"Primary\"}}]}\n\n"
+	const backupStream = "data: {\"choices\":[{\"delta\":{\"content\":\"Backup\"}}]}\n\ndata: [DONE]\n\n"
+
+	tests := []struct {
+		name            string
+		primaryBody     string
+		wantBackupCalls int64
+	}{
+		{"before first event", "", 1},
+		{"after first event", firstEvent, 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var backupCalls atomic.Int64
+
+			primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tt.primaryBody)
+			}))
+			defer primary.Close()
+
+			backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				backupCalls.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, backupStream)
+			}))
+			defer backup.Close()
+
+			routes := gateway.Routes{
+				"deepseek-chat": {
+					{Name: "primary", Client: gateway.NewClient(primary.URL, "test-primary-key", "mock-primary")},
+					{Name: "backup", Client: gateway.NewClient(backup.URL, "test-backup-key", "mock-backup")},
+				},
+			}
+			router := NewRouterWithRoutes("test-gateway-key", routes)
+
+			input := strings.NewReader(`{"model":"deepseek-chat","messages":[{"role":"user","content":"Hi"}],"stream":true}`)
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", input)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer test-gateway-key")
+			rec := httptest.NewRecorder()
+
+			router.ServeHTTP(rec, req)
+
+			if got := backupCalls.Load(); got != tt.wantBackupCalls {
+				t.Fatalf("backup calls = %d, want %d", got, tt.wantBackupCalls)
+			}
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+
+			body := rec.Body.String()
+			if tt.wantBackupCalls == 1 {
+				if body != backupStream {
+					t.Fatalf("expected complete backup stream, got %q", body)
+				}
+			} else if !strings.HasPrefix(body, firstEvent) ||
+				!strings.Contains(body, "upstream_stream_interrupted") ||
+				strings.Contains(body, "data: [DONE]") {
+				t.Fatalf("expected primary event followed by a stream error, got %q", body)
+			}
+		})
 	}
 }

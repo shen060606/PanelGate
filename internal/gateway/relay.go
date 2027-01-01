@@ -20,9 +20,10 @@ import (
 const maxResponseBytes = 2 * 1024 * 1024
 
 type GatewayError struct {
-	Status  int
-	Code    string
-	Message string
+	Status         int
+	Code           string
+	Message        string
+	UpstreamStatus int
 }
 
 // Error 返回网关错误的说明，使 GatewayError 的指针可以作为 Go 的 error 使用。
@@ -113,15 +114,17 @@ func checkUpstreamStatus(statusCode int) error {
 		return nil
 	case http.StatusTooManyRequests:
 		return &GatewayError{
-			Status:  http.StatusTooManyRequests,
-			Code:    "upstream_rate_limited",
-			Message: "The upstream model is rate limited",
+			Status:         http.StatusTooManyRequests,
+			Code:           "upstream_rate_limited",
+			Message:        "The upstream model is rate limited",
+			UpstreamStatus: statusCode,
 		}
 	default:
 		return &GatewayError{
-			Status:  http.StatusBadGateway,
-			Code:    "upstream_bad_status",
-			Message: "The upstream model returned an unexpected status",
+			Status:         http.StatusBadGateway,
+			Code:           "upstream_bad_status",
+			Message:        "The upstream model returned an unexpected status",
+			UpstreamStatus: statusCode,
 		}
 	}
 }

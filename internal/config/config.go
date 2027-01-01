@@ -16,6 +16,7 @@ type Config struct {
 	UpstreamURL    string `yaml:"upstream_url"` //baseurl
 	UpstreamAPIKey string `yaml:"-"`            //模型厂商 key
 	UpstreamModel  string `yaml:"upstream_model"`
+	RoutesFile     string `yaml:"routes_file"` //路由表文件路径
 }
 
 func Load() (Config, error) {
@@ -36,12 +37,18 @@ func load(path string) (Config, error) {
 	cfg.ListenAddr = setting("LISTEN_ADDR", cfg.ListenAddr, "127.0.0.1:8090")
 	cfg.UpstreamURL = setting("UPSTREAM_URL", cfg.UpstreamURL, "https://api.deepseek.com/chat/completions")
 	cfg.UpstreamModel = setting("UPSTREAM_MODEL", cfg.UpstreamModel, "deepseek-flash")
+	cfg.RoutesFile = setting("ROUTES_FILE", cfg.RoutesFile, "")
 	cfg.GatewayAPIKey = strings.TrimSpace(os.Getenv("GATEWAY_API_KEY"))
 	cfg.UpstreamAPIKey = strings.TrimSpace(os.Getenv("UPSTREAM_API_KEY"))
 
 	if cfg.GatewayAPIKey == "" {
 		return Config{}, fmt.Errorf("GATEWAY_API_KEY is required")
 	}
+
+	if cfg.RoutesFile != "" {
+		return cfg, nil
+	}
+
 	if cfg.UpstreamAPIKey == "" {
 		return Config{}, fmt.Errorf("UPSTREAM_API_KEY is required")
 	}
@@ -55,6 +62,7 @@ func load(path string) (Config, error) {
 	}
 
 	cfg.GatewayAPIKey = strings.TrimSpace(os.Getenv("GATEWAY_API_KEY"))
+
 	cfg.UpstreamAPIKey = strings.TrimSpace(os.Getenv("UPSTREAM_API_KEY"))
 
 	return cfg, nil

@@ -5,11 +5,14 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/shen060606/panelgate/internal/gateway"
+	"github.com/shen060606/panelgate/internal/observability"
+	"github.com/shen060606/panelgate/internal/policy"
 )
 
 // func chatCompletions(c *gin.Context) {
@@ -21,8 +24,15 @@ import (
 // 	})
 // }
 
-// newChatHandler 创建聊天处理函数。收到请求后，它解析并校验 JSON，再调用 Relay，最后写回模型回答或网关错误。
+// newChatHandler 把现有单上游注册成 deepseek-chat 的主候选。
 func newChatHandler(client *gateway.Client) gin.HandlerFunc {
+	return newRoutedChatHandler(gateway.Routes{
+		"deepseek-chat": {{Name: "primary", Client: client}},
+	})
+}
+
+// newRoutedChatHandler 解析聊天请求、检查输入策略，并按模型名选择上游。
+func newRoutedChatHandler(routes gateway.Routes) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		//限量读取, 用户的请求体
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2*1024*1024)
@@ -49,27 +59,31 @@ func newChatHandler(client *gateway.Client) gin.HandlerFunc {
 			return
 		}
 
-		//如果是流式输出走这个 if，下面的代码不走了
-		if input.Stream {
-			writeChatStream(c, client, input)
+		//普通和流式请求都会检查敏感关键词
+		if policy.ContainsBlockedKeyword(input.Messages) {
+			ctx := c.Request.Context()
+
+			slog.InfoContext(ctx, "keyword_blocked",
+				"module", "policy",
+				"request_id", observability.RequestID(ctx),
+				"rule", "keyword",
+			)
+
+			writeChatError(c, http.StatusForbidden,
+				"input_blocked", "The request was blocked by the input policy")
 			return
 		}
 
-		//这个 body 是模型返回的请求体
-		body, err := gateway.Relay(c.Request.Context(), client, input)
+		ctx := c.Request.Context()
+
+		if input.Stream {
+			writeChatStream(c, routes, input)
+			return
+		}
+
+		body, err := routes.RelayWithFallback(ctx, input)
 		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				return
-			}
-
-			var gatewayErr *gateway.GatewayError
-			if errors.As(err, &gatewayErr) {
-				writeChatError(c, gatewayErr.Status, gatewayErr.Code, gatewayErr.Message)
-				return
-			}
-
-			writeChatError(c, http.StatusInternalServerError,
-				"internal_error", "Could not complete the chat request")
+			writeRelayError(c, err)
 			return
 		}
 
@@ -78,14 +92,14 @@ func newChatHandler(client *gateway.Client) gin.HandlerFunc {
 	}
 }
 
-// writeChatStream 把上游 SSE 事件逐条写给用户，并按响应是否已开始来处理断流。
+// writeChatStream 逐条写出 SSE 事件，并按响应是否已经开始来处理错误。
 // 调用 RelayStream，把 writeEvent 交给它
 //
 //	→ RelayStream 调 DoChat，向模型发出请求
 //	→ 模型回第一条完整事件，RelayStream 调用 writeEvent(data)
 //	→ 模型回第二条完整事件，RelayStream 再调用 writeEvent(data)
 //	→ 模型回 [DONE]，RelayStream 写出结束标记，然后返回
-func writeChatStream(c *gin.Context, client *gateway.Client, input gateway.ChatRequest) {
+func writeChatStream(c *gin.Context, routes gateway.Routes, input gateway.ChatRequest) {
 	var writeErr error
 
 	// writeEvent 把一条数据包装成完整 SSE 事件，然后立即刷新。
@@ -108,7 +122,8 @@ func writeChatStream(c *gin.Context, client *gateway.Client, input gateway.ChatR
 	}
 
 	//流式的 relay
-	err := gateway.RelayStream(c.Request.Context(), client, input, writeEvent)
+	// err := gateway.RelayStream(c.Request.Context(), client, input, writeEvent)
+	err := routes.RelayStreamWithFallback(c.Request.Context(), input, writeEvent)
 	if err == nil || writeErr != nil || c.Request.Context().Err() != nil {
 		return
 	}

@@ -7,8 +7,8 @@ import (
 	"github.com/shen060606/panelgate/internal/gateway"
 )
 
-// 创建 Gin 路由，为聊天接口依次注册请求 ID 中间件、鉴权中间件和聊天处理函数。
-func NewRouter(gatewayAPIKey string, client *gateway.Client) *gin.Engine {
+// newRouter 注册两种启动方式共用的中间件和聊天接口。
+func newRouter(gatewayAPIKey string, chatHandler gin.HandlerFunc) *gin.Engine {
 	// router := gin.Default()
 	router := gin.New()
 	router.Use(addRequestID, logRequest, gin.Recovery()) //全局中间件
@@ -17,10 +17,20 @@ func NewRouter(gatewayAPIKey string, client *gateway.Client) *gin.Engine {
 	router.POST(
 		"/v1/chat/completions",
 		requireGatewayKey(gatewayAPIKey),
-		newChatHandler(client),
+		chatHandler,
 	)
 
 	return router
+}
+
+// NewRouter 用现有单上游配置创建聊天路由。
+func NewRouter(gatewayAPIKey string, client *gateway.Client) *gin.Engine {
+	return newRouter(gatewayAPIKey, newChatHandler(client))
+}
+
+// NewRouterWithRoutes 用完整的模型路由表创建聊天路由。
+func NewRouterWithRoutes(gatewayAPIKey string, routes gateway.Routes) *gin.Engine {
+	return newRouter(gatewayAPIKey, newRoutedChatHandler(routes))
 }
 
 // addRequestID 生成 ID
